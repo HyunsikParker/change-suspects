@@ -29,6 +29,8 @@ const view = (c, siteUrl) => ({
 const panelData = async (issueKey, windowHours) => {
   const { issue, incident, siteUrl, ranking, scope } = await analyse(issueKey, windowHours);
   const [type, timeZone] = await Promise.all([causeLinkType(), myTimeZone()]);
+  // One line per analysis (keys and counts only), so `forge logs` shows which version answered.
+  console.log('suspects', issueKey, `window:${windowHours}h`, `before:${ranking.before.length}`, scope.capped ? 'capped' : 'complete', `deployTimes:${scope.deployTimes}`);
   return {
     timeZone,
     incident: { key: incident.key, summary: incident.summary, startedAt: incident.startedAt, startSource: incident.startSource, created: incident.created, isIncident: isIncident(issue) },
