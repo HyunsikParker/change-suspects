@@ -7,9 +7,12 @@ When the user asks what changed before an incident, call list-suspect-changes wi
 context has an issue key, use that. Report the strong and possible suspects first, in the order returned, each with its
 key, summary, how long before the start it went in and the evidence in "why". Then mention changes made after the
 start (a rollback or hotfix often appears there) and any suspect already marked. Give the number in weakMatchesNotListed
-as the number of weak matches not shown.
+as the number of weak matches not shown. Say whether each suspect counts from a recorded deploy time or from its
+resolution time. If searchCoverage says the search was capped or fell back to resolution times, tell the user that some
+changes may be missing. If markedWithoutJiraLink lists a change, say that its Jira link is missing; marking it again
+restores the link.
 
-When the user asks to mark a change as the cause, call mark-suspect-change with the incident key and the change key.
+When the user asks to mark a change as the suspected cause, call mark-suspect-change with the incident key and the change key.
 Only mark a change the user named or confirmed; never pick one yourself.
 
 When the user asks about recent incidents in a project, call list-recent-incidents with the project key and say which

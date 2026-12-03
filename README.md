@@ -31,9 +31,11 @@ PUT /rest/api/3/issue/SHOP-14/properties/change-suspects
 ## What you get
 
 - **Change suspects panel** on the work item: the start (editable, in your Jira time zone), the ranked changes with
-  their evidence, changes made after the start (rollbacks and hotfixes), and a button to mark a change as the suspected
-  cause. Marking links the two work items with "causes / is caused by" when the site has that link type (Jira Service
-  Management's Problem/Incident), otherwise "relates to".
+  their evidence, changes made after the start (rollbacks and hotfixes), and a **Mark as suspected cause** button.
+  Marking links the two work items with "causes / is caused by" when the site has that link type (Jira Service
+  Management's Problem/Incident), otherwise "relates to". Each suspect shows whether it counts from a recorded deploy
+  time or from its resolution time. The panel says when the search read only the first 300 matching changes or could
+  not search deploy times, and it offers to restore a mark whose Jira link was removed.
 - **Timeline comment**: one click posts the changes worth a look, the start, later changes and the report time as a
   comment, in the time zone of the person who posts it, ready for the post-incident review.
 - **Change suspects project page**: incidents from the last 30 days with the most likely change for each and whether a

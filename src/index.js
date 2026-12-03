@@ -1,9 +1,11 @@
 import Resolver from '@forge/resolver';
-import { addComment, candidateChanges, causeLinkType, incident as loadIncident, incidentTypeNames, linkCause, myTimeZone, request, search, setProperty, siteUrl, unlinkCause } from './jira.js';
+import { addComment, candidateChanges, causeLinkType, incident as loadIncident, incidentTypeNames, linkCause, myTimeZone, request, search, searchWithMore, setProperty, siteUrl, unlinkCause } from './jira.js';
 import { isIncident, toIncident } from './core/adapt.js';
 import { rankChanges, reasons } from './core/rank.js';
 import { timelineAdf, timelineEvents } from './core/timeline.js';
 import { seedSample } from './core/seed.js';
+import { coverageNotes, timeSources } from './core/coverage.js';
+import { markMismatch, markPlan } from './core/marks.js';
 import { SAMPLE_LABEL } from './core/sample.js';
 import { DEFAULT_WINDOW, WINDOWS, isoSeconds, spanText, toMs, windowText } from './core/time.js';
 
@@ -12,9 +14,9 @@ const windowOf = (h) => (WINDOWS.includes(Number(h)) ? Number(h) : DEFAULT_WINDO
 
 async function analyse(issueKey, windowHours) {
   const { issue, incident, siteUrl } = await loadIncident(issueKey);
-  const changes = await candidateChanges(incident.startedAt, windowHours);
+  const { changes, scope } = await candidateChanges(incident.startedAt, windowHours);
   const ranking = rankChanges(incident, changes, { windowHours });
-  return { issue, incident, siteUrl, ranking };
+  return { issue, incident, siteUrl, ranking, scope };
 }
 
 // What the panel and the tools show for one change; descriptions stay on the server.
@@ -25,7 +27,7 @@ const view = (c, siteUrl) => ({
 });
 
 const panelData = async (issueKey, windowHours) => {
-  const { issue, incident, siteUrl, ranking } = await analyse(issueKey, windowHours);
+  const { issue, incident, siteUrl, ranking, scope } = await analyse(issueKey, windowHours);
   const [type, timeZone] = await Promise.all([causeLinkType(), myTimeZone()]);
   return {
     timeZone,
@@ -36,6 +38,9 @@ const panelData = async (issueKey, windowHours) => {
     after: ranking.after.map((c) => view(c, siteUrl)),
     marked: incident.marked,
     linkType: type,
+    coverage: coverageNotes(scope),
+    timeSources: timeSources(ranking.before),
+    mismatch: markMismatch(incident.marked, issue.fields?.issuelinks, type),
   };
 };
 
@@ -53,14 +58,20 @@ resolver.define('setStart', async ({ payload, context }) => {
   return { ok: true };
 });
 
+// Marks a change as a suspected cause. Only what is missing is written: a link when none exists, the mark when it is
+// not saved yet. The same call repairs a mark whose link was removed, or a cause link that was never marked.
 async function mark(incidentKey, changeKey) {
   const { issue, incident } = await loadIncident(incidentKey);
-  if (incident.marked.includes(changeKey)) return { ok: true, already: true };
   const type = await causeLinkType();
-  await linkCause(changeKey, incidentKey, type);
-  const prop = issue.properties?.['change-suspects'] || {};
-  await setProperty(incidentKey, { ...prop, marked: [...incident.marked, changeKey] });
-  return { ok: true, linked: `${changeKey} and ${incidentKey} are now linked with the "${type.name}" link type.` };
+  const plan = markPlan(incident.marked, issue.fields?.issuelinks, type, changeKey);
+  if (plan.already) return { ok: true, already: true };
+  if (plan.link) await linkCause(changeKey, incidentKey, type);
+  if (plan.mark) {
+    const prop = issue.properties?.['change-suspects'] || {};
+    await setProperty(incidentKey, { ...prop, marked: [...incident.marked, changeKey] });
+  }
+  const linked = plan.link ? `${changeKey} and ${incidentKey} are now linked with the "${type.name}" link type.` : `${changeKey} was already linked to ${incidentKey} with the "${type.name}" link type.`;
+  return { ok: true, linked, restoredLink: plan.link && !plan.mark, savedMark: plan.mark };
 }
 
 resolver.define('mark', async ({ payload, context }) => mark(context.extension.issue.key, String(payload.changeKey)));
@@ -92,12 +103,12 @@ async function projectIncidents(projectKey) {
   const names = await incidentTypeNames().catch(() => []);
   const types = names.length ? `issuetype in (${names.map((n) => JSON.stringify(n)).join(', ')}) OR ` : '';
   const jql = (t) => `project = "${projectKey}" AND (${t}labels = incident) AND created >= -30d ORDER BY created DESC`;
-  const issues = await search(jql(types), { max: 10 }).catch(() => search(jql(''), { max: 10 }));
-  if (issues.length === 0) return [];
-  const incidents = issues.map(toIncident);
+  const found = await searchWithMore(jql(types), { max: 10 }).catch(() => searchWithMore(jql(''), { max: 10 }));
+  if (found.issues.length === 0) return { incidents: [], moreIncidents: false, coverage: [] };
+  const incidents = found.issues.map(toIncident);
   const earliest = incidents.reduce((a, i) => (toMs(i.startedAt) < toMs(a) ? i.startedAt : a), incidents[0].startedAt);
-  const [changes, base] = await Promise.all([candidateChanges(earliest, DEFAULT_WINDOW), siteUrl()]);
-  return incidents.map((inc) => {
+  const [{ changes, scope }, base] = await Promise.all([candidateChanges(earliest, DEFAULT_WINDOW), siteUrl()]);
+  const rows = incidents.map((inc) => {
     const r = rankChanges(inc, changes, { windowHours: DEFAULT_WINDOW });
     return {
       key: inc.key, summary: inc.summary, url: `${base}/browse/${inc.key}`, status: inc.status, startedAt: inc.startedAt, startSource: inc.startSource,
@@ -105,13 +116,14 @@ async function projectIncidents(projectKey) {
       marked: inc.marked,
     };
   });
+  return { incidents: rows, moreIncidents: found.more, coverage: coverageNotes(scope) };
 }
 
 resolver.define('getProject', async ({ context }) => {
   const projectKey = context.extension.project.key;
-  const incidents = await projectIncidents(projectKey);
+  const { incidents, moreIncidents, coverage } = await projectIncidents(projectKey);
   const sample = await search(`project = "${projectKey}" AND labels = "${SAMPLE_LABEL}"`, { max: 1, fields: ['summary'] });
-  return { projectKey, incidents, hasSample: sample.length > 0, windowText: windowText(DEFAULT_WINDOW), timeZone: await myTimeZone() };
+  return { projectKey, incidents, moreIncidents, coverage, hasSample: sample.length > 0, windowText: windowText(DEFAULT_WINDOW), timeZone: await myTimeZone() };
 });
 
 resolver.define('loadSample', async ({ context }) => {
@@ -141,10 +153,14 @@ export async function listSuspectChanges(payload) {
     startedAt: d.incident.startedAt,
     startedAtSource: d.incident.startSource === 'set' ? 'set by the team' : 'creation time of the work item',
     window: d.windowText,
-    suspects: d.suspects.filter((c) => c.band !== 'weak' || d.marked.includes(c.key)).map(({ key, summary, url, band, why, changedAt }) => ({ key, summary, url, band, changedAt, why })),
+    suspects: d.suspects.filter((c) => c.band !== 'weak' || d.marked.includes(c.key)).map(({ key, summary, url, band, why, changedAt, timeSource }) => ({ key, summary, url, band, changedAt, countedFrom: timeSource === 'deployed' ? 'recorded deploy time' : 'resolution time', why })),
     weakMatchesNotListed: d.suspects.filter((c) => c.band === 'weak' && !d.marked.includes(c.key)).length,
+    suspectsByTimeSource: { recordedDeployTime: d.timeSources.deployed, resolutionTime: d.timeSources.resolved },
+    searchCoverage: d.coverage.length ? d.coverage : ['Complete: every matching change in the window was read.'],
     changesAfterStart: d.after.map(({ key, summary, url, changedAt, minutesAfter }) => ({ key, summary, url, changedAt, after: spanText(minutesAfter) })),
     markedAsSuspectedCause: d.marked,
+    markedWithoutJiraLink: d.mismatch.markedWithoutLink,
+    causeLinksNotMarked: d.mismatch.linkedWithoutMark,
   };
 }
 
@@ -159,9 +175,11 @@ export async function markSuspectChange(payload) {
 export async function listRecentIncidents(payload) {
   const projectKey = String(payload.projectKey || payload.context?.jira?.projectKey || '').trim().toUpperCase();
   if (!/^[A-Z][A-Z0-9_]+$/.test(projectKey)) return { error: 'Provide a Jira project key, for example SHOP.' };
-  const incidents = await projectIncidents(projectKey);
+  const { incidents, moreIncidents, coverage } = await projectIncidents(projectKey);
   return {
     project: projectKey,
+    listed: moreIncidents ? 'The 10 most recently created incidents of the last 30 days; older ones are not listed.' : 'Every incident created in the last 30 days.',
+    searchCoverage: coverage,
     incidents: incidents.map((i) => ({
       key: i.key, summary: i.summary, url: i.url, status: i.status, startedAt: i.startedAt,
       topSuspect: i.top ? { key: i.top.key, summary: i.top.summary, band: i.top.band, why: i.top.why } : null,

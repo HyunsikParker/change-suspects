@@ -22,11 +22,13 @@ one is recorded. This skill tells an MCP client how to call the app's three tool
 
 - `list-suspect-changes`, inputs `issueKey` and optional `windowHours` (24, 72 or 168; default 72): the incident's start
   time and where it comes from, the strong and possible suspects in ranked order with `why` (the evidence) and the
-  time of the change, the number of weak matches not listed, changes made after the start, and changes already marked
-  as the suspected cause.
+  time of the change and whether it counts from a recorded deploy time or the resolution time, the number of weak
+  matches not listed, `searchCoverage` (whether the search hit its limit of 300 changes or could not read deploy
+  times), changes made after the start, changes already marked as the suspected cause, and marks whose Jira link is
+  missing (`markedWithoutJiraLink`).
 - `mark-suspect-change`, inputs `incidentKey` and `changeKey`: links the change to the incident ("causes" when the site
-  has that link type, otherwise Relates) and records the mark. It changes Jira, so call it only for a change the user
-  named or confirmed.
+  has that link type, otherwise Relates) and records the mark. It writes only what is missing, so it also restores a
+  link that was removed. It changes Jira, so call it only for a change the user named or confirmed.
 - `list-recent-incidents`, input `projectKey`: incidents created in the project in the last 30 days, each with its most
   likely change and any suspected cause already marked.
 

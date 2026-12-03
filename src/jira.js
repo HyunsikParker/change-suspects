@@ -2,6 +2,7 @@
 import api, { route, assumeTrustedRoute } from '@forge/api';
 import { PROPERTY, FIELDS, isChangeCandidate, toChange, toIncident } from './core/adapt.js';
 import { jqlDates } from './core/time.js';
+import { collectPages, findCandidates } from './core/coverage.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
 const MAX_CANDIDATES = 300;
@@ -17,17 +18,16 @@ async function call(path, options = {}) {
 // For the app's own constant paths (the sample loader); never pass user input as `path`.
 export const request = (method, path, body) => call(assumeTrustedRoute(path), { method, body: body ? JSON.stringify(body) : undefined });
 
-export async function search(jql, { fields = FIELDS, max = MAX_CANDIDATES } = {}) {
-  const issues = [];
-  let nextPageToken;
-  do {
-    const body = { jql, fields, properties: [PROPERTY], maxResults: Math.min(100, max - issues.length) };
-    if (nextPageToken) body.nextPageToken = nextPageToken;
-    const page = await call(route`/rest/api/3/search/jql`, { method: 'POST', body: JSON.stringify(body) });
-    issues.push(...(page.issues || []));
-    nextPageToken = page.nextPageToken;
-  } while (nextPageToken && issues.length < max);
-  return issues;
+// Issues for a JQL query, and whether Jira had more than `max` of them.
+export async function searchWithMore(jql, { fields = FIELDS, max = MAX_CANDIDATES } = {}) {
+  return collectPages((page) => call(route`/rest/api/3/search/jql`, {
+    method: 'POST',
+    body: JSON.stringify({ jql, fields, properties: [PROPERTY], ...page }),
+  }), max);
+}
+
+export async function search(jql, options) {
+  return (await searchWithMore(jql, options)).issues;
 }
 
 export async function getIssue(key) {
@@ -46,20 +46,15 @@ export async function riskFieldId() {
 
 // Changes resolved, or recorded as deployed, between a few days before the start and now. The JQL window has a
 // day of margin; the ranking applies the exact window. Sites where the property is not indexed yet fall back to
-// resolution dates only.
+// resolution dates only. `scope` says whether the search hit the limit or had to fall back.
 export async function candidateChanges(startedAt, windowHours) {
   const { from, to } = jqlDates(startedAt, windowHours);
   const resolved = `(resolved >= "${from}" AND resolved <= "${to}")`;
   const deployed = `(issue.property['${PROPERTY}'].deployedAt >= "${from}" AND issue.property['${PROPERTY}'].deployedAt <= "${to}")`;
   const risk = await riskFieldId();
   const fields = risk ? [...FIELDS, risk] : FIELDS;
-  let issues;
-  try {
-    issues = await search(`${resolved} OR ${deployed} ORDER BY updated DESC`, { fields });
-  } catch (e) {
-    issues = await search(`${resolved} ORDER BY updated DESC`, { fields });
-  }
-  return issues.filter(isChangeCandidate).map((i) => toChange(i, risk));
+  const { issues, scope } = await findCandidates((jql) => searchWithMore(jql, { fields }), { resolved, deployed, limit: MAX_CANDIDATES });
+  return { changes: issues.filter(isChangeCandidate).map((i) => toChange(i, risk)), scope };
 }
 
 // The site's own address for browse links; `self` URLs in API responses point at api.atlassian.com.

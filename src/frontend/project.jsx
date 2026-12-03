@@ -9,7 +9,7 @@ function Incidents({ incidents, timeZone }) {
   return (
     <DynamicTable
       head={{ cells: [
-        { key: 'i', content: 'Incident' }, { key: 's', content: 'Started' }, { key: 't', content: 'Most likely change' }, { key: 'm', content: 'Cause marked' },
+        { key: 'i', content: 'Incident' }, { key: 's', content: 'Started' }, { key: 't', content: 'Most likely change' }, { key: 'm', content: 'Suspected cause' },
       ] }}
       rows={incidents.map((i) => ({
         key: i.key,
@@ -45,6 +45,12 @@ function App() {
   return (
     <Stack space="space.250">
       <Text>{`Incidents created in ${data.projectKey} in the last 30 days, each with the change most likely involved among those in the ${data.windowText} before it started. Open an incident to see every suspect and the evidence.`}</Text>
+      {data.moreIncidents && <Text>Showing the 10 most recently created incidents. Older incidents from the last 30 days are not listed here; open them to see their suspects.</Text>}
+      {(data.coverage || []).length > 0 && (
+        <SectionMessage appearance="warning" title="Some changes may be missing">
+          {data.coverage.map((n) => <Text key={n}>{n}</Text>)}
+        </SectionMessage>
+      )}
       {data.incidents.length > 0 ? <Incidents incidents={data.incidents} timeZone={data.timeZone} /> : (
         <EmptyState
           header="No incidents in the last 30 days"

@@ -43,13 +43,13 @@ function Suspects({ rows, marked, busyKey, onMark, timeZone }) {
         cells: [
           { key: 'c', content: (
             <Stack space="space.050">
-              <Inline space="space.100" alignBlock="center"><Band band={c.band} /><Link href={c.url}>{c.key}</Link></Inline>
+              <Inline space="space.100" alignBlock="center"><Band band={c.band} /><Link href={c.url}>{c.key}</Link><Lozenge>{c.timeSource === 'deployed' ? 'Deploy time' : 'Resolution time'}</Lozenge></Inline>
               <Text>{c.summary}</Text>
               <Text size="small">{`${c.timeSource === 'deployed' ? 'Deployed' : 'Resolved'} ${span(c.minutesBefore)} before the start (${when(c.changedAt, timeZone)})`}</Text>
             </Stack>
           ) },
           { key: 'y', content: <Stack space="space.0">{c.why.slice(1).map((w) => <Text key={w}>{w}</Text>)}{c.why.length === 1 && <Text>Only the timing</Text>}</Stack> },
-          { key: 'a', content: marked.includes(c.key) ? <Lozenge appearance="removed" isBold>Marked</Lozenge> : <Button appearance="subtle" isDisabled={!!busyKey} onClick={() => onMark(c.key)}>{busyKey === c.key ? 'Linking…' : 'Mark as cause'}</Button> },
+          { key: 'a', content: marked.includes(c.key) ? <Lozenge appearance="removed" isBold>Suspected cause</Lozenge> : <Button appearance="subtle" isDisabled={!!busyKey} onClick={() => onMark(c.key)}>{busyKey === c.key ? 'Linking…' : 'Mark as suspected cause'}</Button> },
         ],
       }))}
     />
@@ -96,6 +96,8 @@ function App() {
   const weak = suspects.filter((c) => c.band === 'weak');
   const shown = showWeak ? suspects : strongOrPossible;
   const markedRows = suspects.filter((c) => marked.includes(c.key));
+  const { markedWithoutLink = [], linkedWithoutMark = [] } = data.mismatch || {};
+  const counts = data.timeSources || { deployed: 0, resolved: 0 };
   return (
     <Stack space="space.200">
       {!incident.isIncident && (
@@ -109,14 +111,41 @@ function App() {
       {editing && <StartEditor startedAt={incident.startedAt} timeZone={data.timeZone} onSaved={() => { setEditing(false); reload(); }} onCancel={() => setEditing(false)} />}
       {markedRows.map((c) => (
         <SectionMessage key={c.key} appearance="warning" title={`Suspected cause: ${c.key}`}>
-          <Text>{`${c.summary}. Linked to this work item with "${data.linkType.name}".`}</Text>
+          <Text>{markedWithoutLink.includes(c.key) ? `${c.summary}. The Jira link to this work item is missing.` : `${c.summary}. Linked to this work item with "${data.linkType.name}".`}</Text>
           <Button appearance="link" isDisabled={!!busyKey} onClick={() => markOne(c.key, 'unmark')}>Remove the mark</Button>
         </SectionMessage>
       ))}
+      {markedWithoutLink.length > 0 && (
+        <SectionMessage appearance="warning" title="Marked here, but not linked in Jira">
+          <Text>{`The mark is saved but the "${data.linkType.name}" link is gone, so Jira no longer shows it. Restore the link or remove the mark.`}</Text>
+          {markedWithoutLink.map((k) => (
+            <Inline key={k} space="space.100" alignBlock="center">
+              <Text>{k}</Text>
+              <Button isDisabled={!!busyKey} onClick={() => markOne(k, 'mark')}>{busyKey === k ? 'Linking…' : 'Restore the link'}</Button>
+              <Button appearance="subtle" isDisabled={!!busyKey} onClick={() => markOne(k, 'unmark')}>Remove the mark</Button>
+            </Inline>
+          ))}
+        </SectionMessage>
+      )}
+      {linkedWithoutMark.length > 0 && (
+        <SectionMessage appearance="information" title={`Linked with "${data.linkType.name}" in Jira, not marked here`}>
+          {linkedWithoutMark.map((k) => (
+            <Inline key={k} space="space.100" alignBlock="center">
+              <Text>{k}</Text>
+              <Button isDisabled={!!busyKey} onClick={() => markOne(k, 'mark')}>Mark as suspected cause</Button>
+            </Inline>
+          ))}
+        </SectionMessage>
+      )}
+      {(data.coverage || []).length > 0 && (
+        <SectionMessage appearance="warning" title="Some changes may be missing">
+          {data.coverage.map((n) => <Text key={n}>{n}</Text>)}
+        </SectionMessage>
+      )}
       <Inline space="space.100" alignBlock="center">
         <Text>{`Changes in the`}</Text>
         <Select options={WINDOWS} value={windowOpt} onChange={(o) => { setData(null); setWindowOpt(o); }} />
-        <Text>{`before the start: ${suspects.length}, ${strongOrPossible.length} worth a look.`}</Text>
+        <Text>{`before the start: ${suspects.length}, ${strongOrPossible.length} worth a look. ${counts.deployed} count from a recorded deploy time, ${counts.resolved} from when they were resolved.`}</Text>
       </Inline>
       {suspects.length === 0 ? (
         <EmptyState header={`No changes in the ${data.windowText} before the start`} description="Changes count from their recorded deploy time, or from when they were resolved. Try a longer window or check the start time." />
