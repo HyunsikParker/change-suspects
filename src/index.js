@@ -1,20 +1,21 @@
 import Resolver from '@forge/resolver';
-import { addComment, candidateChanges, causeLinkType, incident as loadIncident, incidentTypeNames, linkCause, myTimeZone, request, search, searchWithMore, setProperty, siteUrl, unlinkCause } from './jira.js';
+import { addComment, candidateChanges, causeLinkType, getProperty, incident as loadIncident, incidentTypeNames, linkCause, myTimeZone, request, search, searchWithMore, setProperty, siteUrl, unlinkCause } from './jira.js';
 import { isIncident, toIncident } from './core/adapt.js';
 import { rankChanges, reasons } from './core/rank.js';
 import { timelineAdf, timelineEvents } from './core/timeline.js';
 import { seedSample } from './core/seed.js';
 import { coverageNotes, timeSources } from './core/coverage.js';
 import { markMismatch, markPlan } from './core/marks.js';
+import { checkDeployTime, withDeployTime } from './core/deploytime.js';
 import { SAMPLE_LABEL } from './core/sample.js';
 import { DEFAULT_WINDOW, WINDOWS, isoSeconds, spanText, toMs, windowText } from './core/time.js';
 
 const KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
 const windowOf = (h) => (WINDOWS.includes(Number(h)) ? Number(h) : DEFAULT_WINDOW);
 
-async function analyse(issueKey, windowHours) {
+async function analyse(issueKey, windowHours, freshKey = null) {
   const { issue, incident, siteUrl } = await loadIncident(issueKey);
-  const { changes, scope } = await candidateChanges(incident.startedAt, windowHours);
+  const { changes, scope } = await candidateChanges(incident.startedAt, windowHours, freshKey);
   const ranking = rankChanges(incident, changes, { windowHours });
   return { issue, incident, siteUrl, ranking, scope };
 }
@@ -26,8 +27,8 @@ const view = (c, siteUrl) => ({
   minutesBefore: c.minutesBefore, minutesAfter: c.minutesAfter, why: c.band ? reasons(c) : undefined,
 });
 
-const panelData = async (issueKey, windowHours) => {
-  const { issue, incident, siteUrl, ranking, scope } = await analyse(issueKey, windowHours);
+const panelData = async (issueKey, windowHours, freshKey = null) => {
+  const { issue, incident, siteUrl, ranking, scope } = await analyse(issueKey, windowHours, freshKey);
   const [type, timeZone] = await Promise.all([causeLinkType(), myTimeZone()]);
   // One line per analysis (keys and counts only), so `forge logs` shows which version answered.
   console.log('suspects', issueKey, `window:${windowHours}h`, `before:${ranking.before.length}`, scope.capped ? 'capped' : 'complete', `deployTimes:${scope.deployTimes}`);
@@ -48,7 +49,7 @@ const panelData = async (issueKey, windowHours) => {
 
 const resolver = new Resolver();
 
-resolver.define('getPanel', async ({ payload, context }) => panelData(context.extension.issue.key, windowOf(payload.windowHours)));
+resolver.define('getPanel', async ({ payload, context }) => panelData(context.extension.issue.key, windowOf(payload.windowHours), KEY.test(payload.refreshKey) ? payload.refreshKey : null));
 
 resolver.define('setStart', async ({ payload, context }) => {
   const key = context.extension.issue.key;
@@ -58,6 +59,24 @@ resolver.define('setStart', async ({ payload, context }) => {
   const { incident } = await loadIncident(key);
   await setProperty(key, { startedAt: isoSeconds(ms), marked: incident.marked });
   return { ok: true };
+});
+
+// Records when a change was deployed, in the property a pipeline would write, or removes it again (deployedAt null)
+// so the change counts from its resolution time. The rest of the property is kept. Returns the earlier value so the
+// panel can undo the edit.
+resolver.define('setDeployTime', async ({ payload, context }) => {
+  const checked = checkDeployTime({ changeKey: payload.changeKey, incidentKey: context.extension.issue.key, deployedAt: payload.deployedAt });
+  if (checked.problem) return { ok: false, error: checked.problem };
+  const { changeKey, deployedAt } = checked;
+  try {
+    const { next, previous } = withDeployTime(await getProperty(changeKey), deployedAt);
+    await setProperty(changeKey, next);
+    console.log('deploy time', changeKey, deployedAt ? 'set' : 'removed');
+    return { ok: true, changeKey, deployedAt, previous };
+  } catch (e) {
+    const why = /^Jira 40[134]/.test(e.message) ? 'You may not have permission to edit that work item.' : e.message;
+    return { ok: false, error: `Jira did not save the deploy time for ${changeKey}. ${why}` };
+  }
 });
 
 // Marks a change as a suspected cause. Only what is missing is written: a link when none exists, the mark when it is

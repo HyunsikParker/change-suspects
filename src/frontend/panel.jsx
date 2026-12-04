@@ -34,7 +34,49 @@ function StartEditor({ startedAt, timeZone, onSaved, onCancel }) {
   );
 }
 
-function Suspects({ rows, marked, busyKey, onMark, timeZone }) {
+// Records when a change was really deployed, for changes whose pipeline does not write a deploy time.
+function DeployEditor({ change, timeZone, onSaved, onCancel }) {
+  const initial = zonedParts(change.changedAt, timeZone);
+  const [date, setDate] = useState(initial.date);
+  const [time, setTime] = useState(initial.time);
+  const [state, setState] = useState(null);
+  const save = async () => {
+    setState({ busy: true });
+    const r = await invoke('setDeployTime', { changeKey: change.key, deployedAt: zonedToIso(date, time, timeZone) }).catch((e) => ({ ok: false, error: String(e) }));
+    if (r.ok) onSaved(r); else setState(r);
+  };
+  return (
+    <SectionMessage appearance="information" title={`Deploy time for ${change.key}`}>
+      <Stack space="space.100">
+        <Text>{`${change.summary}. It now counts from ${change.timeSource === 'deployed' ? 'a recorded deploy time' : 'when it was resolved'} (${when(change.changedAt, timeZone)}). Enter when it was deployed; the time is saved on ${change.key} and everyone who opens this panel sees it.`}</Text>
+        <Inline space="space.100" alignBlock="end">
+          <DatePicker value={date} onChange={setDate} label="Date" />
+          <TimePicker value={time} onChange={setTime} label="Time" times={TIMES} timeIsEditable timeFormat="HH:mm" />
+          <Button appearance="primary" isDisabled={state?.busy || !date || !time} onClick={save}>Save deploy time</Button>
+          <Button appearance="subtle" onClick={onCancel}>Cancel</Button>
+        </Inline>
+        <Text size="small">{`Time zone: ${timeZone}, as in your Jira profile.`}</Text>
+        {state?.error && <Text>{state.error}</Text>}
+      </Stack>
+    </SectionMessage>
+  );
+}
+
+// What the last deploy-time edit did, with a way back.
+function DeployNote({ note, listed, timeZone, busy, onUndo, onClose }) {
+  const where = listed === 'before' ? '' : listed === 'after' ? ' That is after the start, so it is listed under After the start.' : ' It is not in the window shown, so it is not listed.';
+  return (
+    <SectionMessage appearance="success">
+      <Text>{`${note.changeKey} now counts from its deploy time, ${when(note.deployedAt, timeZone)}.${where}`}</Text>
+      <Inline space="space.100">
+        <Button appearance="link" isDisabled={busy} onClick={onUndo}>{note.previous ? `Undo (back to ${when(note.previous, timeZone)})` : 'Undo (use the resolution time)'}</Button>
+        <Button appearance="link" onClick={onClose}>Dismiss</Button>
+      </Inline>
+    </SectionMessage>
+  );
+}
+
+function Suspects({ rows, marked, busyKey, onMark, onDeploy, timeZone }) {
   return (
     <DynamicTable
       head={{ cells: [{ key: 'c', content: 'Change' }, { key: 'y', content: 'Why it is here' }, { key: 'a', content: '' }] }}
@@ -49,7 +91,12 @@ function Suspects({ rows, marked, busyKey, onMark, timeZone }) {
             </Stack>
           ) },
           { key: 'y', content: <Stack space="space.0">{c.why.slice(1).map((w) => <Text key={w}>{w}</Text>)}{c.why.length === 1 && <Text>Only the timing</Text>}</Stack> },
-          { key: 'a', content: marked.includes(c.key) ? <Lozenge appearance="removed" isBold>Suspected cause</Lozenge> : <Button appearance="subtle" isDisabled={!!busyKey} onClick={() => onMark(c.key)}>{busyKey === c.key ? 'Linking…' : 'Mark as suspected cause'}</Button> },
+          { key: 'a', content: (
+            <Stack space="space.050" alignInline="start">
+              {marked.includes(c.key) ? <Lozenge appearance="removed" isBold>Suspected cause</Lozenge> : <Button appearance="subtle" isDisabled={!!busyKey} onClick={() => onMark(c.key)}>{busyKey === c.key ? 'Linking…' : 'Mark as suspected cause'}</Button>}
+              <Button appearance="subtle" isDisabled={!!busyKey} onClick={() => onDeploy(c)}>{c.timeSource === 'deployed' ? 'Change deploy time' : 'Set deploy time'}</Button>
+            </Stack>
+          ) },
         ],
       }))}
     />
@@ -79,8 +126,11 @@ function App() {
   const [editing, setEditing] = useState(false);
   const [showWeak, setShowWeak] = useState(false);
   const [busyKey, setBusyKey] = useState(null);
+  const [deployFor, setDeployFor] = useState(null);
+  const [deployNote, setDeployNote] = useState(null);
   useEffect(() => {
-    invoke('getPanel', { windowHours: windowOpt.value }).then(setData).catch((e) => setError(String(e)));
+    // After a deploy-time edit the server reads that change's property from the issue itself, since search can lag.
+    invoke('getPanel', { windowHours: windowOpt.value, refreshKey: deployNote?.changeKey }).then(setData).catch((e) => setError(String(e)));
   }, [version, windowOpt]);
   const reload = () => setVersion((v) => v + 1);
   if (error) return <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>;
@@ -92,6 +142,14 @@ function App() {
     setBusyKey(null);
     if (r.ok) reload(); else setError(r.error);
   };
+  const deploySaved = (r) => { setDeployFor(null); setDeployNote({ ...r, undone: false }); reload(); };
+  const undoDeploy = async () => {
+    setBusyKey(deployNote.changeKey);
+    const r = await invoke('setDeployTime', { changeKey: deployNote.changeKey, deployedAt: deployNote.previous }).catch((e) => ({ ok: false, error: String(e) }));
+    setBusyKey(null);
+    if (r.ok) { setDeployNote({ ...r, previous: null, undone: true }); reload(); } else setError(r.error);
+  };
+  const listedAs = (key) => (suspects.some((c) => c.key === key) ? 'before' : after.some((c) => c.key === key) ? 'after' : null);
   const strongOrPossible = suspects.filter((c) => c.band !== 'weak');
   const weak = suspects.filter((c) => c.band === 'weak');
   const shown = showWeak ? suspects : strongOrPossible;
@@ -137,6 +195,10 @@ function App() {
           ))}
         </SectionMessage>
       )}
+      {deployFor && <DeployEditor key={deployFor.key} change={deployFor} timeZone={data.timeZone} onSaved={deploySaved} onCancel={() => setDeployFor(null)} />}
+      {deployNote && !deployFor && (deployNote.undone
+        ? <SectionMessage appearance="success"><Text>{deployNote.deployedAt ? `${deployNote.changeKey} counts from its earlier deploy time again, ${when(deployNote.deployedAt, data.timeZone)}.` : `${deployNote.changeKey} counts from when it was resolved again.`}</Text></SectionMessage>
+        : <DeployNote note={deployNote} listed={listedAs(deployNote.changeKey)} timeZone={data.timeZone} busy={!!busyKey} onUndo={undoDeploy} onClose={() => setDeployNote(null)} />)}
       {(data.coverage || []).length > 0 && (
         <SectionMessage appearance="warning" title="Some changes may be missing">
           {data.coverage.map((n) => <Text key={n}>{n}</Text>)}
@@ -151,7 +213,7 @@ function App() {
         <EmptyState header={`No changes in the ${data.windowText} before the start`} description="Changes count from their recorded deploy time, or from when they were resolved. Try a longer window or check the start time." />
       ) : (
         <Stack space="space.100">
-          {shown.length > 0 ? <Suspects rows={shown} marked={marked} busyKey={busyKey} timeZone={data.timeZone} onMark={(k) => markOne(k, 'mark')} /> : <Text>No change shares a component, label or wording with this work item.</Text>}
+          {shown.length > 0 ? <Suspects rows={shown} marked={marked} busyKey={busyKey} timeZone={data.timeZone} onMark={(k) => markOne(k, 'mark')} onDeploy={setDeployFor} /> : <Text>No change shares a component, label or wording with this work item.</Text>}
           {weak.length > 0 && <Inline><Button appearance="subtle" onClick={() => setShowWeak(!showWeak)}>{showWeak ? 'Hide weak matches' : `Show ${weak.length} weak match${weak.length === 1 ? '' : 'es'}`}</Button></Inline>}
         </Stack>
       )}
@@ -159,12 +221,15 @@ function App() {
         <Stack space="space.050">
           <Text><Strong>{`After the start (${after.length})`}</Strong></Text>
           {after.map((c) => (
-            <Text key={c.key}><Link href={c.url}>{c.key}</Link>{` ${c.summary}, ${c.timeSource} ${span(c.minutesAfter)} after the start`}</Text>
+            <Inline key={c.key} space="space.100" alignBlock="center" shouldWrap>
+              <Text><Link href={c.url}>{c.key}</Link>{` ${c.summary}, ${c.timeSource} ${span(c.minutesAfter)} after the start`}</Text>
+              <Button appearance="link" isDisabled={!!busyKey} onClick={() => setDeployFor(c)}>{c.timeSource === 'deployed' ? 'Change deploy time' : 'Set deploy time'}</Button>
+            </Inline>
           ))}
         </Stack>
       )}
       <Timeline windowHours={windowOpt.value} />
-      <Text size="small">Ranked by how close to the start each change went in, a shared component or label, shared words in the two descriptions, and change risk when one is recorded. A change counts from its recorded deploy time, otherwise from when it was resolved.</Text>
+      <Text size="small">Ranked by how close to the start each change went in, a shared component or label, shared words in the two descriptions, and change risk when one is recorded. A change counts from its recorded deploy time, otherwise from when it was resolved. Set deploy time records one for a change whose pipeline does not.</Text>
     </Stack>
   );
 }

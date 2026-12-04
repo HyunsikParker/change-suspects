@@ -3,6 +3,7 @@ import api, { route, assumeTrustedRoute } from '@forge/api';
 import { PROPERTY, FIELDS, isChangeCandidate, toChange, toIncident } from './core/adapt.js';
 import { jqlDates } from './core/time.js';
 import { collectPages, findCandidates } from './core/coverage.js';
+import { withFreshProperty } from './core/deploytime.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
 const MAX_CANDIDATES = 300;
@@ -38,6 +39,14 @@ export async function setProperty(key, value) {
   await call(route`/rest/api/3/issue/${key}/properties/${PROPERTY}`, { method: 'PUT', body: JSON.stringify(value) });
 }
 
+// The app's property on one issue, read straight from the issue; an issue without the property gives {}.
+export async function getProperty(key) {
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${key}/properties/${PROPERTY}`, { headers: JSON_HEADERS });
+  if (res.status === 404) return {};
+  if (!res.ok) throw new Error(`Jira ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  return (await res.json()).value || {};
+}
+
 // Jira Service Management names this field "Change risk"; other sites simply do not have it.
 export async function riskFieldId() {
   const fields = await call(route`/rest/api/3/field`);
@@ -46,15 +55,21 @@ export async function riskFieldId() {
 
 // Changes resolved, or recorded as deployed, between a few days before the start and now. The JQL window has a
 // day of margin; the ranking applies the exact window. Sites where the property is not indexed yet fall back to
-// resolution dates only. `scope` says whether the search hit the limit or had to fall back.
-export async function candidateChanges(startedAt, windowHours) {
+// resolution dates only. `scope` says whether the search hit the limit or had to fall back. `freshKey` names a change
+// whose property was just written from the panel: its property is read from the issue, because search can lag.
+export async function candidateChanges(startedAt, windowHours, freshKey = null) {
   const { from, to } = jqlDates(startedAt, windowHours);
   const resolved = `(resolved >= "${from}" AND resolved <= "${to}")`;
   const deployed = `(issue.property['${PROPERTY}'].deployedAt >= "${from}" AND issue.property['${PROPERTY}'].deployedAt <= "${to}")`;
   const risk = await riskFieldId();
   const fields = risk ? [...FIELDS, risk] : FIELDS;
-  const { issues, scope } = await findCandidates((jql) => searchWithMore(jql, { fields }), { resolved, deployed, limit: MAX_CANDIDATES });
-  return { changes: issues.filter(isChangeCandidate).map((i) => toChange(i, risk)), scope };
+  const found = await findCandidates((jql) => searchWithMore(jql, { fields }), { resolved, deployed, limit: MAX_CANDIDATES });
+  let issues = found.issues;
+  if (freshKey && issues.some((i) => i.key === freshKey)) {
+    const fresh = await getProperty(freshKey).catch(() => null);
+    if (fresh) issues = withFreshProperty(issues, freshKey, PROPERTY, fresh);
+  }
+  return { changes: issues.filter(isChangeCandidate).map((i) => toChange(i, risk)), scope: found.scope };
 }
 
 // The site's own address for browse links; `self` URLs in API responses point at api.atlassian.com.

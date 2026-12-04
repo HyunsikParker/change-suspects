@@ -19,9 +19,12 @@ Built on Atlassian Forge for Codegeist 2026 (category: Apps for Software Teams).
   change risk when the site records it. The result is shown as Strong suspect, Possible or Weak, with the reasons in
   words, never as a bare score.
 
-Deploy times can come from your pipeline: store them as the issue property `change-suspects` on the change, for
-example with an Automation rule ("Set entity property") or a REST call. Write times in whole seconds; Jira's property
-index skips ISO times that carry milliseconds.
+Deploy times can be recorded in two ways. In the panel, **Set deploy time** next to a change saves the date and time
+you enter on that change (you need permission to edit it); the change then carries the Deploy time tag and is ranked
+from that time, and **Undo** puts the earlier value back. Or your pipeline can write them: store the issue property
+`change-suspects` on the change, for example with an Automation rule ("Set entity property") or a REST call. Write
+times in whole seconds; Jira's property index skips ISO times that carry milliseconds. The app does not read
+deployment events by itself.
 
 ```http
 PUT /rest/api/3/issue/SHOP-14/properties/change-suspects
@@ -34,7 +37,7 @@ PUT /rest/api/3/issue/SHOP-14/properties/change-suspects
   their evidence, changes made after the start (rollbacks and hotfixes), and a **Mark as suspected cause** button.
   Marking links the two work items with "causes / is caused by" when the site has that link type (Jira Service
   Management's Problem/Incident), otherwise "relates to". Each suspect shows whether it counts from a recorded deploy
-  time or from its resolution time. The panel says when the search read only the first 300 matching changes or could
+  time or from its resolution time, and **Set deploy time** records one from the panel. The panel says when the search read only the first 300 matching changes or could
   not search deploy times, and it offers to restore a mark whose Jira link was removed.
 - **Timeline comment**: one click posts the changes worth a look, the start, later changes and the report time as a
   comment, in the time zone of the person who posts it, ready for the post-incident review.
@@ -66,7 +69,7 @@ The screenshots show fictional sample data.
 
 - `src/core/`: plain JavaScript, no network: `time.js` (windows, spans, time zones), `text.js` (ADF to text, word
   statistics), `rank.js` (ranking and reasons), `adapt.js` (Jira issue to incident and change), `timeline.js` (comment
-  body), `sample.js` and `seed.js` (fictional sample).
+  body), `deploytime.js` (deploy times recorded in the panel), `sample.js` and `seed.js` (fictional sample).
 - `src/jira.js`: Jira REST calls, all as the current user (`asUser`), so people only see work items they can open.
 - `src/index.js`: Forge resolvers and the Rovo actions.
 - `src/frontend/`: UI Kit issue panel and project page.
