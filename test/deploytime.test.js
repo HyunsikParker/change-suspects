@@ -18,11 +18,13 @@ test('a deploy time is checked before it is written', () => {
 });
 
 test('the rest of the property is kept when a deploy time is set, changed or removed', () => {
-  assert.deepEqual(withDeployTime({ risk: 'High' }, '2026-12-04T09:13:00Z'), { next: { risk: 'High', deployedAt: '2026-12-04T09:13:00Z' }, previous: null });
-  assert.deepEqual(withDeployTime({ risk: 'High', deployedAt: '2026-12-03T08:00:00Z' }, '2026-12-04T09:13:00Z'), { next: { risk: 'High', deployedAt: '2026-12-04T09:13:00Z' }, previous: '2026-12-03T08:00:00Z' });
-  assert.deepEqual(withDeployTime({ risk: 'High', deployedAt: '2026-12-03T08:00:00Z' }, null), { next: { risk: 'High' }, previous: '2026-12-03T08:00:00Z' });
-  assert.deepEqual(withDeployTime(undefined, '2026-12-04T09:13:00Z'), { next: { deployedAt: '2026-12-04T09:13:00Z' }, previous: null });
-  assert.deepEqual(withDeployTime(null, null), { next: {}, previous: null });
+  assert.deepEqual(withDeployTime({ risk: 'High' }, '2026-12-04T09:13:00Z'), { next: { risk: 'High', deployedAt: '2026-12-04T09:13:00Z' }, previous: null, remove: false });
+  assert.deepEqual(withDeployTime({ risk: 'High', deployedAt: '2026-12-03T08:00:00Z' }, '2026-12-04T09:13:00Z'), { next: { risk: 'High', deployedAt: '2026-12-04T09:13:00Z' }, previous: '2026-12-03T08:00:00Z', remove: false });
+  assert.deepEqual(withDeployTime({ risk: 'High', deployedAt: '2026-12-03T08:00:00Z' }, null), { next: { risk: 'High' }, previous: '2026-12-03T08:00:00Z', remove: false });
+  assert.deepEqual(withDeployTime(undefined, '2026-12-04T09:13:00Z'), { next: { deployedAt: '2026-12-04T09:13:00Z' }, previous: null, remove: false });
+  assert.deepEqual(withDeployTime(null, null), { next: {}, previous: null, remove: true });
+  // Clearing the only stored value leaves nothing, so the property is deleted rather than written as {}.
+  assert.deepEqual(withDeployTime({ deployedAt: '2026-12-03T08:00:00Z' }, null), { next: {}, previous: '2026-12-03T08:00:00Z', remove: true });
 });
 
 const issue = (key, resolved, prop) => ({ key, fields: { summary: `checkout change ${key}`, components: [{ name: 'checkout' }], resolutiondate: resolved, project: { key: 'SHOP' } }, ...(prop ? { properties: { [PROPERTY]: prop } } : {}) });

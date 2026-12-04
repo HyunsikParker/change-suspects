@@ -5,6 +5,7 @@ import ForgeReconciler, {
 import { invoke } from '@forge/bridge';
 import { Band, span, when } from './common.jsx';
 import { zonedParts, zonedToIso } from '../core/time.js';
+import { orderKey } from '../core/deploytime.js';
 
 const WINDOWS = [{ label: '24 hours', value: 24 }, { label: '3 days', value: 72 }, { label: '7 days', value: 168 }];
 // Incidents start at any hour, so the time list covers the whole day and typed times are accepted.
@@ -40,15 +41,17 @@ function DeployEditor({ change, timeZone, onSaved, onCancel }) {
   const [date, setDate] = useState(initial.date);
   const [time, setTime] = useState(initial.time);
   const [state, setState] = useState(null);
-  const save = async () => {
+  const write = async (deployedAt) => {
     setState({ busy: true });
-    const r = await invoke('setDeployTime', { changeKey: change.key, deployedAt: zonedToIso(date, time, timeZone) }).catch((e) => ({ ok: false, error: String(e) }));
+    const r = await invoke('setDeployTime', { changeKey: change.key, deployedAt }).catch((e) => ({ ok: false, error: String(e) }));
     if (r.ok) onSaved(r); else setState(r);
   };
+  const save = () => write(zonedToIso(date, time, timeZone));
+  const recorded = change.timeSource === 'deployed';
   return (
     <SectionMessage appearance="information" title={`Deploy time for ${change.key}`}>
       <Stack space="space.100">
-        <Text>{`${change.summary}. It now counts from ${change.timeSource === 'deployed' ? 'a recorded deploy time' : 'when it was resolved'} (${when(change.changedAt, timeZone)}). Enter when it was deployed; the time is saved on ${change.key} and everyone who opens this panel sees it.`}</Text>
+        <Text>{`${change.summary}. It now counts from ${recorded ? 'a recorded deploy time' : 'when it was resolved'} (${when(change.changedAt, timeZone)}). Enter when it was deployed; the time is saved on ${change.key} and everyone who opens this panel sees it.`}</Text>
         <Inline space="space.100" alignBlock="end">
           <DatePicker value={date} onChange={setDate} label="Date" />
           <TimePicker value={time} onChange={setTime} label="Time" times={TIMES} timeIsEditable timeFormat="HH:mm" />
@@ -56,6 +59,7 @@ function DeployEditor({ change, timeZone, onSaved, onCancel }) {
           <Button appearance="subtle" onClick={onCancel}>Cancel</Button>
         </Inline>
         <Text size="small">{`Time zone: ${timeZone}, as in your Jira profile.`}</Text>
+        {recorded && <Inline><Button appearance="link" isDisabled={state?.busy} onClick={() => write(null)}>Clear deploy time (use the resolution time)</Button></Inline>}
         {state?.error && <Text>{state.error}</Text>}
       </Stack>
     </SectionMessage>
@@ -67,7 +71,7 @@ function DeployNote({ note, listed, timeZone, busy, onUndo, onClose }) {
   const where = listed === 'before' ? '' : listed === 'after' ? ' That is after the start, so it is listed under After the start.' : ' It is not in the window shown, so it is not listed.';
   return (
     <SectionMessage appearance="success">
-      <Text>{`${note.changeKey} now counts from its deploy time, ${when(note.deployedAt, timeZone)}.${where}`}</Text>
+      <Text>{note.deployedAt ? `${note.changeKey} now counts from its deploy time, ${when(note.deployedAt, timeZone)}.${where}` : `The deploy time of ${note.changeKey} is cleared. It now counts from when it was resolved.${where}`}</Text>
       <Inline space="space.100">
         <Button appearance="link" isDisabled={busy} onClick={onUndo}>{note.previous ? `Undo (back to ${when(note.previous, timeZone)})` : 'Undo (use the resolution time)'}</Button>
         <Button appearance="link" onClick={onClose}>Dismiss</Button>
@@ -79,6 +83,7 @@ function DeployNote({ note, listed, timeZone, busy, onUndo, onClose }) {
 function Suspects({ rows, marked, busyKey, onMark, onDeploy, timeZone }) {
   return (
     <DynamicTable
+      key={orderKey(rows)}
       head={{ cells: [{ key: 'c', content: 'Change' }, { key: 'y', content: 'Why it is here' }, { key: 'a', content: '' }] }}
       rows={rows.map((c) => ({
         key: c.key,
@@ -167,14 +172,16 @@ function App() {
         {!editing && <Button appearance="link" onClick={() => setEditing(true)}>Change start</Button>}
       </Inline>
       {editing && <StartEditor startedAt={incident.startedAt} timeZone={data.timeZone} onSaved={() => { setEditing(false); reload(); }} onCancel={() => setEditing(false)} />}
-      {markedRows.map((c) => (
-        <SectionMessage key={c.key} appearance="warning" title={`Suspected cause: ${c.key}`}>
-          <Text>{markedWithoutLink.includes(c.key) ? `${c.summary}. The Jira link to this work item is missing.` : `${c.summary}. Linked to this work item with "${data.linkType.name}".`}</Text>
-          <Button appearance="link" isDisabled={!!busyKey} onClick={() => markOne(c.key, 'unmark')}>Remove the mark</Button>
-        </SectionMessage>
-      ))}
+      <React.Fragment key={`marked ${orderKey(markedRows)}`}>
+        {markedRows.map((c) => (
+          <SectionMessage key={c.key} appearance="warning" title={`Suspected cause: ${c.key}`}>
+            <Text>{markedWithoutLink.includes(c.key) ? `${c.summary}. The Jira link to this work item is missing.` : `${c.summary}. Linked to this work item with "${data.linkType.name}".`}</Text>
+            <Button appearance="link" isDisabled={!!busyKey} onClick={() => markOne(c.key, 'unmark')}>Remove the mark</Button>
+          </SectionMessage>
+        ))}
+      </React.Fragment>
       {markedWithoutLink.length > 0 && (
-        <SectionMessage appearance="warning" title="Marked here, but not linked in Jira">
+        <SectionMessage key={`unlinked ${orderKey(markedWithoutLink)}`} appearance="warning" title="Marked here, but not linked in Jira">
           <Text>{`The mark is saved but the "${data.linkType.name}" link is gone, so Jira no longer shows it. Restore the link or remove the mark.`}</Text>
           {markedWithoutLink.map((k) => (
             <Inline key={k} space="space.100" alignBlock="center">
@@ -186,7 +193,7 @@ function App() {
         </SectionMessage>
       )}
       {linkedWithoutMark.length > 0 && (
-        <SectionMessage appearance="information" title={`Linked with "${data.linkType.name}" in Jira, not marked here`}>
+        <SectionMessage key={`unmarked ${orderKey(linkedWithoutMark)}`} appearance="information" title={`Linked with "${data.linkType.name}" in Jira, not marked here`}>
           {linkedWithoutMark.map((k) => (
             <Inline key={k} space="space.100" alignBlock="center">
               <Text>{k}</Text>
@@ -218,7 +225,7 @@ function App() {
         </Stack>
       )}
       {after.length > 0 && (
-        <Stack space="space.050">
+        <Stack key={`after ${orderKey(after)}`} space="space.050">
           <Text><Strong>{`After the start (${after.length})`}</Strong></Text>
           {after.map((c) => (
             <Inline key={c.key} space="space.100" alignBlock="center" shouldWrap>
@@ -229,7 +236,7 @@ function App() {
         </Stack>
       )}
       <Timeline windowHours={windowOpt.value} />
-      <Text size="small">Ranked by how close to the start each change went in, a shared component or label, shared words in the two descriptions, and change risk when one is recorded. A change counts from its recorded deploy time, otherwise from when it was resolved. Set deploy time records one for a change whose pipeline does not.</Text>
+      <Text size="small">Ranked by how close to the start each change went in, a shared component or label, shared words in the two descriptions, and change risk when one is recorded. A change counts from its recorded deploy time, otherwise from when it was resolved. Set deploy time records one for a change whose pipeline does not; Change deploy time can clear it again.</Text>
     </Stack>
   );
 }

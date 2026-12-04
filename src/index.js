@@ -1,5 +1,5 @@
 import Resolver from '@forge/resolver';
-import { addComment, candidateChanges, causeLinkType, getProperty, incident as loadIncident, incidentTypeNames, linkCause, myTimeZone, request, search, searchWithMore, setProperty, siteUrl, unlinkCause } from './jira.js';
+import { addComment, candidateChanges, causeLinkType, deleteProperty, getProperty, incident as loadIncident, incidentTypeNames, linkCause, myTimeZone, request, search, searchWithMore, setProperty, siteUrl, unlinkCause } from './jira.js';
 import { isIncident, toIncident } from './core/adapt.js';
 import { rankChanges, reasons } from './core/rank.js';
 import { timelineAdf, timelineEvents } from './core/timeline.js';
@@ -62,16 +62,17 @@ resolver.define('setStart', async ({ payload, context }) => {
 });
 
 // Records when a change was deployed, in the property a pipeline would write, or removes it again (deployedAt null)
-// so the change counts from its resolution time. The rest of the property is kept. Returns the earlier value so the
+// so the change counts from its resolution time. The rest of the property is kept; when nothing is left, the
+// property is deleted. Returns the earlier value so the
 // panel can undo the edit.
 resolver.define('setDeployTime', async ({ payload, context }) => {
   const checked = checkDeployTime({ changeKey: payload.changeKey, incidentKey: context.extension.issue.key, deployedAt: payload.deployedAt });
   if (checked.problem) return { ok: false, error: checked.problem };
   const { changeKey, deployedAt } = checked;
   try {
-    const { next, previous } = withDeployTime(await getProperty(changeKey), deployedAt);
-    await setProperty(changeKey, next);
-    console.log('deploy time', changeKey, deployedAt ? 'set' : 'removed');
+    const { next, previous, remove } = withDeployTime(await getProperty(changeKey), deployedAt);
+    if (remove) await deleteProperty(changeKey); else await setProperty(changeKey, next);
+    console.log('deploy time', changeKey, deployedAt ? 'set' : 'removed', remove ? 'property deleted' : 'property kept');
     return { ok: true, changeKey, deployedAt, previous };
   } catch (e) {
     const why = /^Jira 40[134]/.test(e.message) ? 'You may not have permission to edit that work item.' : e.message;

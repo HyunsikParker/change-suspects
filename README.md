@@ -21,7 +21,8 @@ Built on Atlassian Forge for Codegeist 2026 (category: Apps for Software Teams).
 
 Deploy times can be recorded in two ways. In the panel, **Set deploy time** next to a change saves the date and time
 you enter on that change (you need permission to edit it); the change then carries the Deploy time tag and is ranked
-from that time, and **Undo** puts the earlier value back. Or your pipeline can write them: store the issue property
+from that time. **Undo** puts the earlier value back right after a save; later, **Change deploy time** on that change
+offers **Clear deploy time**, which removes the recorded time so the change counts from its resolution time again. Or your pipeline can write them: store the issue property
 `change-suspects` on the change, for example with an Automation rule ("Set entity property") or a REST call. Write
 times in whole seconds; Jira's property index skips ISO times that carry milliseconds. The app does not read
 deployment events by itself.

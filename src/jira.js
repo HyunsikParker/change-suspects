@@ -39,6 +39,12 @@ export async function setProperty(key, value) {
   await call(route`/rest/api/3/issue/${key}/properties/${PROPERTY}`, { method: 'PUT', body: JSON.stringify(value) });
 }
 
+// Removes the app's property from one issue; an issue that has none is left as it is.
+export async function deleteProperty(key) {
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${key}/properties/${PROPERTY}`, { method: 'DELETE', headers: JSON_HEADERS });
+  if (!res.ok && res.status !== 404) throw new Error(`Jira ${res.status}: ${(await res.text()).slice(0, 300)}`);
+}
+
 // The app's property on one issue, read straight from the issue; an issue without the property gives {}.
 export async function getProperty(key) {
   const res = await api.asUser().requestJira(route`/rest/api/3/issue/${key}/properties/${PROPERTY}`, { headers: JSON_HEADERS });
